@@ -10,6 +10,7 @@ use crate::agent_session::{
 };
 use crate::audio_recognition::{EndOfTurnInfo, TurnEdits};
 use crate::events::SessionEvent;
+use crate::experts::Question;
 use crate::generation::TurnOutcome as GenTurnOutcome;
 use crate::generation::{GenEvent, Providers, ReplyContext, ReplySource};
 use crate::tool_executor::{ToolCompletion, Toolset};
@@ -35,6 +36,8 @@ pub(crate) struct SpeechSpec {
     pub(crate) voice_run: VoiceRunParticipation,
     pub(crate) new_message: Option<ChatMessage>,
     pub(crate) turn_instructions: Option<String>,
+    /// What `turn_instructions` asks the person.
+    pub(crate) asks: Vec<Question>,
     pub(crate) source: ReplySource,
     /// Already resolved against the session default: the loop does not re-resolve options.
     pub(crate) allow_interruptions: bool,
@@ -68,6 +71,7 @@ impl SpeechSpec {
             voice_run: kind.voice_run(),
             new_message: None,
             turn_instructions: None,
+            asks: Vec::new(),
             source,
             allow_interruptions,
             add_to_chat_ctx: true,
@@ -343,14 +347,11 @@ impl VoiceDriver {
             self.emit_eou_metrics(info, Some(preemptive));
             return;
         }
-        let speech = self.start_speech(
+        self.start_speech(
             now,
             SpeechSpec {
-                turn_instructions: Self::ask_instructions(
-                    &self.session.chat_ctx,
-                    &questions,
-                    false,
-                ),
+                turn_instructions: self.ask_instructions(&questions, false),
+                asks: questions,
                 new_message: Some(user),
                 chat_ctx,
                 turn: Some(info.turn_id),
@@ -363,7 +364,6 @@ impl VoiceDriver {
                 )
             },
         );
-        self.session.experts.presenting(speech, questions);
     }
 
     /// Emitted once the reply speech exists so it carries its id; never for a turn with no reply.
@@ -419,7 +419,7 @@ impl VoiceDriver {
     }
 
     /// The single admission point for every speech.
-    pub(crate) fn start_speech(&mut self, now: Ts, spec: SpeechSpec) -> SpeechId {
+    pub(crate) fn start_speech(&mut self, now: Ts, mut spec: SpeechSpec) -> SpeechId {
         let wall = self.step.wall();
         let user_metrics = spec.new_message.as_ref().map(|m| m.metrics.clone());
         let is_reply = matches!(spec.source, ReplySource::Llm);
@@ -443,6 +443,7 @@ impl VoiceDriver {
         let mut plan = crate::generation::PlanSpec {
             record: spec.chat_ctx.clone(),
             new_message: spec.new_message.clone(),
+            unsent: spec.new_message.as_ref().is_some_and(|message| message.role == Role::User),
             instructions: spec.instructions_override.clone(),
             turn_instructions: spec.turn_instructions.clone(),
             // Snapshotted for this request: handoffs replace the list, replies overlap.
@@ -463,6 +464,7 @@ impl VoiceDriver {
         let (id, state) = self.new_speech(spec.host_speech, spec.allow_interruptions);
 
         self.activity.note_speech_agent(id, kind);
+        self.session.experts.presenting(id, std::mem::take(&mut spec.asks));
 
         let realtime = matches!(spec.source, ReplySource::Realtime);
         let opened = if is_reply || realtime {
@@ -481,10 +483,10 @@ impl VoiceDriver {
             None => self.session.ids.mint("item"),
         };
         let request = match &spec.source {
-            ReplySource::Llm
-            | ReplySource::Text(_)
-            | ReplySource::TextStream
-            | ReplySource::Audio { .. } => plan.plan(&record, &instructions, wall),
+            ReplySource::Llm => self.plan_reply(id, &plan, spec.tool_choice.as_ref(), &[]),
+            ReplySource::Text(_) | ReplySource::TextStream | ReplySource::Audio { .. } => {
+                plan.plan(&record, &instructions, wall)
+            }
             // No plan: the server decides what to say. The step needs the record and tools; there
             // is no TTS leg, but the words still go on the text stream.
             ReplySource::Realtime => crate::generation::Request {
@@ -813,9 +815,8 @@ impl VoiceDriver {
             let reply = if cancelled {
                 None
             } else {
-                let instructions = self.activity.instructions.render(Some(Modality::Audio));
-                let record = self.session.chat_ctx.agent_chat_ctx();
-                let request = plan.spec.plan(&record, &instructions, self.step.wall());
+                let (spec, choice) = (&plan.spec, plan.tool_choice.as_ref());
+                let request = self.plan_reply(plan.speech, spec, choice, &[]);
                 Some(Box::new(crate::generation::PlannedReply {
                     request,
                     tool_choice: plan.tool_choice,
