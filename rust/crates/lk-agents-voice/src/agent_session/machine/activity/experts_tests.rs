@@ -293,6 +293,47 @@ fn a_pipeline_request_holds_a_result_once() {
     assert_eq!(request.matches("Table at seven.").count(), 1, "{request}");
 }
 
+/// A result whose report was cut off is told in the reply to the person's next message, until
+/// one such reply ends uninterrupted. No other reply tells it.
+#[test]
+fn a_result_cut_off_is_told_in_the_reply_to_the_next_message() {
+    let current = |driver: &VoiceDriver| {
+        driver.activity.speech_scheduler.current_speech().expect("a reply is spoken")
+    };
+    let cut = |driver: &mut VoiceDriver| {
+        let speech = current(driver);
+        driver.force_interrupt_speech(Ts::ZERO, speech, InterruptCause::Superseded);
+        end_reply(driver, speech);
+    };
+    let ask_with = |driver: &mut VoiceDriver, text: Option<&str>, ctx: Option<ChatContext>| {
+        let user = text.map(str::to_owned);
+        driver.generate_reply_speech(Ts::ZERO, user, None, None, None, ctx, None, false, None);
+        let requests = replies(driver);
+        let [request] = requests.as_slice() else { panic!("one reply: {requests:?}") };
+        request.contains(CUT_OFF)
+    };
+    let ask = |driver: &mut VoiceDriver, text| ask_with(driver, text, None);
+    let mut driver = delegating(&["a"]);
+    finish(&mut driver, "a", value("Table at seven.", false));
+    let requests = replies(&mut driver);
+    assert!(matches!(requests.as_slice(), [r] if !r.contains(CUT_OFF)), "{requests:?}");
+    for question in ["What's the address?", "Is there parking?"] {
+        cut(&mut driver);
+        assert!(ask(&mut driver, Some(question)), "{question}: the cut result was forgotten");
+    }
+    cut(&mut driver);
+    let edited = ask_with(&mut driver, Some("Hello?"), Some(ChatContext::default()));
+    assert!(!edited, "a result the application removed is in the request");
+    cut(&mut driver);
+    assert!(!ask(&mut driver, None), "a reply to no message told the result");
+    let done = current(&driver);
+    end_reply(&mut driver, done);
+    assert!(ask(&mut driver, Some("Thanks.")), "a reply to no message dropped the result");
+    let told = current(&driver);
+    end_reply(&mut driver, told);
+    assert!(!ask(&mut driver, Some("Bye.")), "a result that was told came back");
+}
+
 /// An answer the session could not deliver is a failed call of the task's tool, with the
 /// caller's words. A task that ended meanwhile reports only its own outcome.
 #[test]

@@ -21,6 +21,7 @@ ASK = "Ask the person this, in your own words"
 ASK_QUESTIONS = "The work waits for the person's answer to these questions"
 STATUS = "Status of the work you delegated, as of now."
 STATUS_END = "This work is not done: never say or imply that it is."
+CUT_OFF = "Your report of these results was cut off"
 PROGRESS = "Tell the person how their request is going"
 PROGRESS_TOGETHER = "Tell the person how their requests are going"
 RESULTS = "New results arrived from background tool calls"
@@ -83,8 +84,11 @@ def _frontend(director: Director, chat_ctx: ChatContext, tools: list[str]) -> li
     if instruction.startswith(ASK):
         return [instruction.split(": ", 1)[1]]
     # The tasks still open come first; what this reply answers, if anything, follows them.
-    if instruction.startswith(STATUS):
-        instruction = instruction.partition(STATUS_END)[2].lstrip("\n")
+    if instruction.startswith((STATUS, CUT_OFF)):
+        if instruction.startswith(STATUS):
+            instruction = instruction.partition(STATUS_END)[2].lstrip("\n")
+        if instruction.startswith(CUT_OFF):
+            instruction = instruction.partition("\n")[2]
         if not instruction:
             items = items[:-1]
             last = items[-1]

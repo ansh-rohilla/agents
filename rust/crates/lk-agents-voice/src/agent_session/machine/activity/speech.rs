@@ -16,7 +16,7 @@ use crate::generation::{GenEvent, Providers, ReplyContext, ReplySource};
 use crate::tool_executor::{ToolCompletion, Toolset};
 use crate::trace::{GenerationStep, InterruptStep, PlayoutStep, SpeechStep, ToolStep};
 use lk_agents_abi::ChatItem;
-use lk_agents_abi::voice::events::AgentState;
+use lk_agents_abi::voice::events::{AgentState, SpeechOutcome};
 use lk_agents_abi::{ChatContext, ChatMessage, Modality, Role, Ts};
 use std::sync::Arc;
 
@@ -482,6 +482,16 @@ impl VoiceDriver {
             }
             None => self.session.ids.mint("item"),
         };
+        // The reply to the person's next message tells what they cut off.
+        if is_reply && plan.unsent {
+            let speeches = &self.activity.speech_scheduler;
+            for report in &mut self.activity.tools.reports {
+                let teller = speeches.speech(report.speech);
+                if teller.is_none_or(|speech| speech.interrupted() || speech.done()) {
+                    (report.speech, report.cut) = (id, true);
+                }
+            }
+        }
         let request = match &spec.source {
             ReplySource::Llm => self.plan_reply(id, &plan, spec.tool_choice.as_ref(), &[]),
             ReplySource::Text(_) | ReplySource::TextStream | ReplySource::Audio { .. } => {
@@ -1130,6 +1140,9 @@ impl VoiceDriver {
             state.mark_done(None);
             let view = state.view();
             let (outcome, error) = (view.outcome(), view.error().cloned());
+            if outcome == SpeechOutcome::Completed {
+                self.activity.tools.reports.retain(|report| report.speech != speech);
+            }
             self.agent_turn_done(speech, outcome, error.clone());
             self.publish_event(SessionEvent::SpeechDone { speech, outcome });
             self.run_speech_ended(speech, error);

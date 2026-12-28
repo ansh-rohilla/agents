@@ -755,6 +755,9 @@ result count as heard. After responding to the interruption, the frontend convey
 missing information concisely, without automatically replaying the whole announcement. If the
 person explicitly defers it, the application's policy governs returning to it.
 
+A pipeline voice session names the results in the reply to the person's next message, and in
+each such reply after it until one ends uninterrupted. A realtime model reads its own history.
+
 History records only delivered words. Business actions are never repeated to reproduce an
 announcement. Exact output retains the [delivery outcomes](#progress-and-exact-output) of
 `ctx.say()` and is not automatically replayed; an upstream receipt does not establish downstream

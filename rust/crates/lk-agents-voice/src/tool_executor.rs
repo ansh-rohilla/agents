@@ -27,6 +27,7 @@ pub(crate) struct Tools {
     /// Update pairs batched for the next deferred reply.
     pub(crate) pending: Vec<Pending>,
     pub(crate) reply: Option<ToolReply>,
+    pub(crate) reports: Vec<Report>,
     pub(crate) fillers: BTreeMap<FillerId, FillerRun>,
     /// The steps whose `function_tools_executed` handlers the host runs, until they answer.
     pub(crate) handling: BTreeMap<HookId, Handling>,
@@ -302,6 +303,14 @@ impl Batch {
         self.0.iter().map(|p| p.update_id.clone()).collect()
     }
 
+    /// The recorded outputs the reply tells.
+    pub(crate) fn output_ids(&self) -> impl Iterator<Item = String> + '_ {
+        self.0.iter().flat_map(|pending| &pending.items).filter_map(|item| match item {
+            ChatItem::FunctionCallOutput(output) => Some(output.id.clone()),
+            _ => None,
+        })
+    }
+
     /// Model-visible call IDs for instruction templates; item paths never become wire IDs.
     pub(crate) fn call_ids(&self) -> Vec<String> {
         self.0
@@ -322,6 +331,15 @@ pub(crate) enum ToolReply {
     Rendering { render: u64, batch: Batch, at_tail: bool },
     /// Spoken by `speech`, answering the updates `update_ids`.
     Speaking { speech: SpeechId, update_ids: Vec<String> },
+}
+
+/// A result a reply tells the person, until one that tells it ends uninterrupted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Report {
+    pub(crate) output_id: String,
+    pub(crate) speech: SpeechId,
+    /// An earlier reply was cut while it told this result.
+    pub(crate) cut: bool,
 }
 
 /// What a `tool_handling` template the host renders is for.

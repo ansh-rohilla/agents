@@ -14,7 +14,7 @@ use crate::experts::Floor;
 use crate::filler_scheduler::{FillerAction, FillerId, FillerScheduler};
 use crate::generation::ReplySource;
 use crate::tool_executor::{
-    Batch, CallId, Deferred, Delivery, FillerRun, HostedTool, MadeCall, Pending, Rendering,
+    Batch, CallId, Deferred, Delivery, FillerRun, HostedTool, MadeCall, Pending, Rendering, Report,
     Running, ToolExecution, ToolGo, ToolOutcome, ToolReply, answer, default_reply_instructions,
     pair_for, tool_ended,
 };
@@ -787,8 +787,10 @@ impl VoiceDriver {
 
     fn schedule_tool_reply(&mut self, now: Ts, batch: Batch, at_tail: bool, mut text: String) {
         let update_ids = batch.update_ids();
+        let realtime = self.activity.realtime().is_some();
+        let told: Vec<_> = batch.output_ids().filter(|_| !realtime).collect();
         // A realtime server may not hold a result, or may keep the output its call first had.
-        if self.activity.realtime().is_some() {
+        if realtime {
             let results: Vec<_> = batch
                 .0
                 .iter()
@@ -825,6 +827,8 @@ impl VoiceDriver {
         let Some(speech) = self.reply_with_instructions(now, text, chat_ctx, outside) else {
             return;
         };
+        let reports = told.into_iter().map(|output_id| Report { output_id, speech, cut: false });
+        self.activity.tools.reports.extend(reports);
         self.tool_reply_scheduled(speech, update_ids, at_tail, instructions);
     }
 

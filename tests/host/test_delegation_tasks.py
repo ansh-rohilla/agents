@@ -2361,6 +2361,82 @@ async def test_a_question_the_person_has_not_fully_heard_is_in_the_reply_to_thei
         closed.set()
 
 
+# Catches: finished work whose report the person cut off. No later request said so, and the model
+# asked for the same work again.
+@pytest.mark.parametrize("typed", [False, True], ids=["spoken", "typed"])
+async def test_a_result_the_person_cuts_off_is_told_in_the_reply_to_their_turn(
+    peer: Peer, typed: bool
+) -> None:
+    ready = asyncio.Event()
+
+    def events(message: dict[str, Any]) -> list[dict[str, Any] | asyncio.Event]:
+        [working] = travel_task(message, "flight", "")
+        working["task"]["status"] = {"state": "TASK_STATE_WORKING"}
+        booked = travel_task(message, "flight", "Booked, reference seven.", completed=True)
+        return [working, ready, *booked]
+
+    peer.events = events
+    cut_off = Hang()
+    cut: dict[str | None, bool] = {}
+
+    def desk(history: ChatContext) -> str | FunctionToolCall | list[Any]:
+        human = latest_human(history)
+        if not any(item.type == "function_call" for item in history.items):
+            return tool_call("travel", request="Book a flight")
+        if not ready.is_set():
+            return "I'm checking."
+        instruction = last_input(history) or ""
+        cut[human] = "Your report of these results was cut off" in instruction
+        if human == "Book a flight":
+            return ["Your flight is ", cut_off, "booked."]
+        if cut[human]:
+            assert '"request":"Book a flight"' in instruction
+            return "Gate two. Your reference is seven."
+        return "You're welcome."
+
+    store = ContextStore()
+    microphone = FakeAudioInput()
+    async with VoiceSession(
+        context=store.bind(),
+        delegation=DelegationOptions(routing_model=None),
+        vad=FakeVAD(),
+        stt=FakeSTT(["Book a flight", "Which gate?", "Thanks"]),
+        turn_handling={"turn_detection": None, "endpointing": {"min_delay": 0.1}},
+        aec_warmup_duration=None,
+    ) as session:
+        session.input.audio = microphone
+        await session.start(
+            Agent(
+                name="desk",
+                instructions="Help with travel.",
+                tools=[RemoteAgent(peer.url, name="travel").as_tool()],
+                llm=FakeLLM(desk),
+            )
+        )
+
+        async def person(text: str, seconds: float = 0.4) -> None:
+            if typed:
+                await session.interrupt()
+                session.generate_reply(user_input=text)
+            else:
+                microphone.speak(seconds)
+
+        await person("Book a flight")
+        await until(lambda: said(session, "I'm checking."), "the request was not acknowledged")
+        await session.wait_for_idle()
+        ready.set()
+        await until(cut_off.started.is_set, "the result was not reported")
+        await person("Which gate?", 0.8)
+        told = "Gate two. Your reference is seven."
+        await until(lambda: said(session, told), "the reply did not tell the result", 5)
+        await session.wait_for_idle()
+        await person("Thanks")
+        await until(lambda: said(session, "You're welcome."), "no reply after the result")
+
+    assert cut == {"Book a flight": False, "Which gate?": True, "Thanks": False}
+    assert len(peer.messages) == 1, "the finished work was requested again"
+
+
 # Catches: a reply told to ask a question that its hook removed from the request, or a question
 # lost because the reply to the turn said nothing.
 @pytest.mark.parametrize("scenario", ["edited", "removed", "silent"])
