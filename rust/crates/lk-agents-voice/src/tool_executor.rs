@@ -291,6 +291,8 @@ pub(crate) struct Pending {
     pub(crate) update_id: String,
     /// The call's host: the deferred reply's instructions are its templates.
     pub(crate) hosted: HostedTool,
+    /// A reply that had to tell it only called a tool. It gets one more, and no third.
+    pub(crate) again: bool,
 }
 
 /// The pending updates one deferred reply answers, in arrival order.
@@ -329,8 +331,8 @@ impl Batch {
 pub(crate) enum ToolReply {
     /// The host renders its instructions (`render` names the rendering).
     Rendering { render: u64, batch: Batch, at_tail: bool },
-    /// Spoken by `speech`, answering the updates `update_ids`.
-    Speaking { speech: SpeechId, update_ids: Vec<String> },
+    /// Spoken by `speech`, answering the updates of `batch`.
+    Speaking { speech: SpeechId, batch: Batch },
 }
 
 /// A result a reply tells the person, until one that tells it ends uninterrupted.

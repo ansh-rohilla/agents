@@ -22,13 +22,16 @@ use crate::trace::{FillerEnd, GenerationStep, ToolStep as TraceToolStep};
 use lk_agents_abi::agent::{ArgumentIdentity, ReadBackAnswer, ToolTemplate};
 use lk_agents_abi::resources::ResourceId;
 use lk_agents_abi::voice::session::VoiceTaskEnded;
-use lk_agents_abi::{ChatItem, FunctionCall, Ts};
+use lk_agents_abi::{ChatItem, FunctionCall, Role, Ts};
 use lk_agents_core::agent_run::AgentRunEvent;
 use lk_agents_core::tool_calls::{Admission, admit};
 use serde_json::json;
 
 const FILLER_STOPPED: &str =
     "filler stopped on an error, no further filler will play for this tool call";
+const ONLY_CALLED: &str = "Tools are not available in this reply. Your last attempt only called \
+    one, so nothing was sent and the person heard nothing. Tell the person these results in words. \
+    Do not say that you sent or found anything else.";
 
 impl VoiceDriver {
     /// The model made a call. One `tool_choice="none"` forbade is recorded as made and never runs.
@@ -609,7 +612,7 @@ impl VoiceDriver {
             hosted.invocation.operation = self.activity.tools.mint_operation();
             let output_id = running.output_id.clone();
             let tail = items.last().map(|item| item.id().to_owned());
-            let pending = Pending { output_id, items, tail, update_id: id, hosted };
+            let pending = Pending { output_id, items, tail, update_id: id, hosted, again: false };
             self.activity.tools.pending.push(pending);
         }
     }
@@ -786,11 +789,15 @@ impl VoiceDriver {
     }
 
     fn schedule_tool_reply(&mut self, now: Ts, batch: Batch, at_tail: bool, mut text: String) {
-        let update_ids = batch.update_ids();
         let realtime = self.activity.realtime().is_some();
         let told: Vec<_> = batch.output_ids().filter(|_| !realtime).collect();
-        // A realtime server may not hold a result, or may keep the output its call first had.
-        if realtime {
+        let again = batch.0.iter().any(|pending| pending.again);
+        if again {
+            text = format!("{text}\n{ONLY_CALLED}");
+        }
+        // A realtime server may not hold a result, or may keep the output its call first had. A
+        // model that did not tell the results needs to see which they are, or it invents them.
+        if realtime || again {
             let results: Vec<_> = batch
                 .0
                 .iter()
@@ -814,8 +821,8 @@ impl VoiceDriver {
                 .entry(item.id())
                 .is_some_and(|e| e.agent == record.agent() && e.visibility.model())
         };
-        let items = batch.0.into_iter().flat_map(|pending| pending.items);
-        let missing: Vec<ChatItem> = items.filter(|item| !held(item)).collect();
+        let items = batch.0.iter().flat_map(|pending| &pending.items);
+        let missing: Vec<ChatItem> = items.filter(|item| !held(item)).cloned().collect();
         let chat_ctx = (!missing.is_empty()).then(|| {
             let mut ctx = record.agent_chat_ctx();
             ctx.items.extend(missing);
@@ -827,20 +834,21 @@ impl VoiceDriver {
         let Some(speech) = self.reply_with_instructions(now, text, chat_ctx, outside) else {
             return;
         };
+        self.activity.tools.reports.retain(|report| !told.contains(&report.output_id));
         let reports = told.into_iter().map(|output_id| Report { output_id, speech, cut: false });
         self.activity.tools.reports.extend(reports);
-        self.tool_reply_scheduled(speech, update_ids, at_tail, instructions);
+        self.tool_reply_scheduled(speech, batch, at_tail, instructions);
     }
 
     /// A speech ended: if it was the deferred reply, its fate is reported and the next batch may go.
     pub(crate) fn tool_reply_done(&mut self, speech: SpeechId) {
         let speaking =
             |r: &mut ToolReply| matches!(r, ToolReply::Speaking { speech: s, .. } if *s == speech);
-        let Some(ToolReply::Speaking { update_ids, .. }) =
-            self.activity.tools.reply.take_if(speaking)
+        let Some(ToolReply::Speaking { batch, .. }) = self.activity.tools.reply.take_if(speaking)
         else {
             return;
         };
+        let update_ids = batch.update_ids();
         let status = match self.activity.speech_scheduler.speech(speech) {
             Some(s) if s.interrupted() => ToolReplyStatus::Interrupted,
             // The instruction permits an empty response when the agent already covered the result.
@@ -853,7 +861,28 @@ impl VoiceDriver {
             status,
             speech,
         }));
+        if status == ToolReplyStatus::Completed && self.only_called_tools(speech) {
+            let untold = batch.0.into_iter().filter(|pending| !pending.again);
+            let untold = untold.map(|pending| Pending { again: true, ..pending });
+            self.activity.tools.pending.splice(0..0, untold);
+        }
         self.try_deliver_tool_reply();
+    }
+
+    /// `speech` called a tool and said nothing, so it told the person nothing. A reply with
+    /// neither says that the person already heard it.
+    pub(super) fn only_called_tools(&self, speech: SpeechId) -> bool {
+        let Some(state) = self.activity.speech_scheduler.speech(speech) else { return false };
+        let (mut called, mut spoke) = (false, false);
+        for id in state.item_ids() {
+            match self.session.chat_ctx.entry(id).map(|entry| &entry.item) {
+                Some(ChatItem::Message(message)) => spoke |= message.role == Role::Assistant,
+                // A forbidden call is never recorded.
+                None | Some(ChatItem::FunctionCall(_)) => called = true,
+                _ => {}
+            }
+        }
+        called && !spoke
     }
 
     /// The filler scope opened. The dwell begins at the first idle instant.
@@ -1129,10 +1158,11 @@ impl VoiceDriver {
     fn tool_reply_scheduled(
         &mut self,
         speech: SpeechId,
-        update_ids: Vec<String>,
+        batch: Batch,
         at_tail: bool,
         instructions: String,
     ) {
+        let update_ids = batch.update_ids();
         self.record_trace(TraceToolStep::ReplyScheduled {
             speech,
             update_ids: update_ids.clone(),
@@ -1140,11 +1170,11 @@ impl VoiceDriver {
             instructions,
         });
         self.publish_event(SessionEvent::ToolExecutionUpdated(ToolLifecycle::Reply {
-            update_ids: update_ids.clone(),
+            update_ids,
             status: ToolReplyStatus::Scheduled,
             speech,
         }));
-        self.activity.tools.reply = Some(ToolReply::Speaking { speech, update_ids });
+        self.activity.tools.reply = Some(ToolReply::Speaking { speech, batch });
     }
 }
 

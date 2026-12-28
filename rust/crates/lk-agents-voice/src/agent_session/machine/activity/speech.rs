@@ -1140,7 +1140,7 @@ impl VoiceDriver {
             state.mark_done(None);
             let view = state.view();
             let (outcome, error) = (view.outcome(), view.error().cloned());
-            if outcome == SpeechOutcome::Completed {
+            if outcome == SpeechOutcome::Completed && !self.only_called_tools(speech) {
                 self.activity.tools.reports.retain(|report| report.speech != speech);
             }
             self.agent_turn_done(speech, outcome, error.clone());
