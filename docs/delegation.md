@@ -758,9 +758,10 @@ person explicitly defers it, the application's policy governs returning to it.
 A pipeline voice session names the results in the reply to the person's next message, and in
 each such reply after it until one ends uninterrupted. A realtime model reads its own history.
 
-No tools run in a reply that reports results. If the model only calls a tool there, the person
-hears nothing, so a voice session makes the reply once more, with the results in the request. If
-the second reply does the same, the results go to the reply to the person's next message.
+No tools run in a reply that reports results. If the frontend spoke after a result arrived, the
+request for that reply also ends with the result. If the model still only calls a tool, the
+person hears nothing, so a voice session makes the reply once more. If the second reply does the
+same, the results go to the reply to the person's next message.
 
 History records only delivered words. Business actions are never repeated to reproduce an
 announcement. Exact output retains the [delivery outcomes](#progress-and-exact-output) of

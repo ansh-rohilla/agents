@@ -293,6 +293,21 @@ fn a_pipeline_request_holds_a_result_once() {
     assert_eq!(request.matches("Table at seven.").count(), 1, "{request}");
 }
 
+/// Once the agent spoke after a result, the request that tells it ends with it too.
+#[test]
+fn a_result_the_agent_spoke_after_is_also_at_the_end_of_the_request() {
+    let mut driver = delegating(&["a"]);
+    driver.claim_user_turn(Ts::ZERO);
+    finish(&mut driver, "a", value("Table at seven.", false));
+    say(&mut driver, "after", "I'm still checking.");
+    driver.release_user_turn(Ts::ZERO);
+    let requests = replies(&mut driver);
+    let [request] = requests.as_slice() else { panic!("one reply: {requests:?}") };
+    let (_, end) = request.split_once("New results arrived").expect("the instruction");
+    assert!(end.contains("Table at seven."), "{request}");
+    assert_eq!(request.matches("Table at seven.").count(), 2, "{request}");
+}
+
 /// A result whose report was cut off is told in the reply to the person's next message, until
 /// one such reply ends uninterrupted. No other reply tells it.
 #[test]
