@@ -2496,6 +2496,41 @@ async def test_a_report_that_only_calls_a_tool_is_made_once_more(peer: Peer, sce
     assert len(peer.messages) == 1, "a call of a report reply was sent"
 
 
+# Catches: a second reply that repeats "I'm checking" right after the model said it, or silence
+# after a delegation without a word.
+@pytest.mark.parametrize("spoke", [True, False], ids=["words", "call-only"])
+async def test_a_delegation_is_acknowledged_once(peer: Peer, spoke: bool) -> None:
+    def events(message: dict[str, Any]) -> list[dict[str, Any] | asyncio.Event]:
+        [working] = travel_task(message, "flight", "")
+        working["task"]["status"] = {"state": "TASK_STATE_WORKING"}
+        return [working, asyncio.Event()]  # no progress to tell, and no end
+
+    peer.events = events
+
+    def desk(history: ChatContext) -> str | list[Any] | FunctionToolCall:
+        if any(item.type == "function_call" for item in history.items):
+            return "I'm still checking."
+        call = tool_call("travel", request="Book a flight")
+        return ["Let me check.", call] if spoke else call
+
+    async with VoiceSession(
+        context=ContextStore().bind(), vad=None, delegation=DelegationOptions(routing_model=None)
+    ) as session:
+        await session.start(
+            Agent(
+                name="desk",
+                instructions="Help with travel.",
+                tools=[RemoteAgent(peer.url, name="travel").as_tool()],
+                llm=FakeLLM(desk),
+            )
+        )
+        await session.generate_reply(user_input="Book a flight")
+        await until(lambda: len(peer.messages) == 1, "the work was not delegated")
+        await session.wait_for_idle()
+        assert said(session, "Let me check.") is spoke
+        assert said(session, "I'm still checking.") is not spoke
+
+
 # Catches: a reply told to ask a question that its hook removed from the request, or a question
 # lost because the reply to the turn said nothing.
 @pytest.mark.parametrize("scenario", ["edited", "removed", "silent"])
