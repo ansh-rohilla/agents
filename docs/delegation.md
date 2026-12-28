@@ -761,8 +761,8 @@ person explicitly defers it, the application's policy governs returning to it.
 A pipeline voice session names the results in the reply to the person's next message, and in
 each such reply after it until one ends uninterrupted. A realtime model reads its own history.
 
-No tools run in a reply that reports results. If the frontend spoke after a result arrived, the
-request for that reply also ends with the result. If the model still only calls a tool, the
+No tools run in a reply that reports results. If a newer message follows a result, the request
+for that reply also ends with the result. If the model still only calls a tool, the
 person hears nothing, so a voice session makes the reply once more. If the second reply does the
 same, the results go to the reply to the person's next message.
 

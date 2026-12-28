@@ -293,9 +293,9 @@ fn a_pipeline_request_holds_a_result_once() {
     assert_eq!(request.matches("Table at seven.").count(), 1, "{request}");
 }
 
-/// Once the agent spoke after a result, the request that tells it ends with it too.
+/// Once a newer message follows a result, the request that tells it ends with it too.
 #[test]
-fn a_result_the_agent_spoke_after_is_also_at_the_end_of_the_request() {
+fn a_result_with_a_newer_message_is_also_at_the_end_of_the_request() {
     let mut driver = delegating(&["a"]);
     driver.claim_user_turn(Ts::ZERO);
     finish(&mut driver, "a", value("Table at seven.", false));
